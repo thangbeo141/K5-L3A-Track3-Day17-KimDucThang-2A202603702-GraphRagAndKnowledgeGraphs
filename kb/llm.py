@@ -171,7 +171,7 @@ def _bedrock(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str
 def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
     from openai import OpenAI
 
-    client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
+    client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None, timeout=45.0)
     resp = client.chat.completions.create(
         # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
         model=model, max_completion_tokens=max_tokens,
@@ -248,15 +248,18 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
 
     fn = _PROVIDERS[provider]
     t0 = time.time()
-    for attempt in range(4):
+    max_attempts = 7 if provider != "stub" else 1
+    for attempt in range(max_attempts):
         try:
             text, tin, tout = fn(model, system, prompt, max_tokens)
             break
         except Exception as exc:  # retry transient errors with backoff
-            if attempt == 3 or provider == "stub":
+            if attempt == max_attempts - 1 or provider == "stub":
                 raise
-            wait = 2 ** attempt * 3
-            print(f"  [llm] {type(exc).__name__}: {str(exc)[:120]} -> retry in {wait}s")
+            msg = str(exc)
+            is_rate_or_busy = "429" in msg or "503" in msg or "RateLimit" in type(exc).__name__ or "RESOURCE_EXHAUSTED" in msg
+            wait = min(65, 15 * (attempt + 1)) if is_rate_or_busy else 2 ** attempt * 3
+            print(f"  [llm] {type(exc).__name__}: {msg[:120]} -> retry in {wait}s")
             time.sleep(wait)
     sec = time.time() - t0
     u.seconds += sec
